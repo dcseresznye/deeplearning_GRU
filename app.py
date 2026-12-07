@@ -8,8 +8,8 @@ from tensorflow.keras import layers
 
 st.set_page_config(page_title="Symptom2Disease – GRU", page_icon="🩺")
 
-MAX_TOKENS = 5000   # szótár mérete
-SEQ_LEN = 60        # max szószám egy szövegben (az átlag ~31, a max 55)
+MAX_TOKENS = 5000   # vocabulary size
+SEQ_LEN = 60        # max words per text (mean ~31, max 55)
 
 
 # ----------------------------------------------------------------- adat
@@ -17,13 +17,13 @@ SEQ_LEN = 60        # max szószám egy szövegben (az átlag ~31, a max 55)
 def load_data(source) -> pd.DataFrame:
     df = pd.read_csv(source)
     df = df[["label", "text"]].dropna()
-    # a datasetben vannak duplikált szövegek -> kivesszük, hogy ne szivárogjon a teszthalmazba
+    # the dataset has duplicate texts -> drop them so they can't leak into the test set
     df = df.drop_duplicates(subset="text").reset_index(drop=True)
     return df
 
 
 # ----------------------------------------------------------------- modell
-@st.cache_resource(show_spinner="Modell tanítása...")
+@st.cache_resource(show_spinner="Training model...")
 def train_model(df: pd.DataFrame, emb_dim: int, gru_units: int, epochs: int):
     tf.keras.utils.set_random_seed(42)
 
@@ -35,7 +35,7 @@ def train_model(df: pd.DataFrame, emb_dim: int, gru_units: int, epochs: int):
         X, y, test_size=0.2, stratify=y, random_state=42
     )
 
-    # szöveg -> számsorozat (a modellen belül van, így nyers szöveget lehet neki adni)
+    # text -> integer sequence (inside the model, so raw text can be passed in)
     vectorizer = layers.TextVectorization(
         max_tokens=MAX_TOKENS, output_sequence_length=SEQ_LEN
     )
@@ -56,7 +56,7 @@ def train_model(df: pd.DataFrame, emb_dim: int, gru_units: int, epochs: int):
         metrics=["accuracy"],
     )
 
-    # külön validációs halmaz + tf.data: így a sztringek biztosan jól jutnak a modellhez
+    # separate validation set + tf.data so the strings reach the model reliably
     X_tr, X_val, y_tr, y_val = train_test_split(
         X_train, y_train, test_size=0.15, stratify=y_train, random_state=42
     )
@@ -80,56 +80,72 @@ def train_model(df: pd.DataFrame, emb_dim: int, gru_units: int, epochs: int):
     )
 
     test_loss, test_acc = model.evaluate(make_ds(X_test, y_test), verbose=0)
-    return model, encoder, history.history, test_acc
+    return model, encoder, history.history, test_loss, test_acc
 
 
 # ----------------------------------------------------------------- UI
-st.title("🩺 Tünetek → betegség (GRU)")
+st.title("🩺 Symptoms → Disease (GRU)")
 st.caption("Embedding → GRU → Dense · Symptom2Disease dataset")
-st.warning("Ez egy tanulási projekt, **nem** orvosi diagnózis.")
+st.warning("This is a learning project, **not** a medical diagnosis.")
 
 with st.sidebar:
-    st.header("Beállítások")
+    st.header("Settings")
     uploaded = st.file_uploader("Symptom2Disease.csv", type="csv")
-    emb_dim = st.slider("Embedding méret", 16, 128, 64, step=16)
-    gru_units = st.slider("GRU egységek", 16, 128, 64, step=16)
-    epochs = st.slider("Max epochok", 10, 100, 40, step=5)
+    emb_dim = st.slider("Embedding size", 16, 128, 64, step=16)
+    gru_units = st.slider("GRU units", 16, 128, 64, step=16)
+    epochs = st.slider("Max epochs", 10, 100, 40, step=5)
 
 source = uploaded if uploaded is not None else "Symptom2Disease.csv"
 try:
     df = load_data(source)
 except FileNotFoundError:
-    st.info("Töltsd fel a Symptom2Disease.csv fájlt, vagy tedd az app.py mellé.")
+    st.info("Upload Symptom2Disease.csv, or place it next to app.py.")
     st.stop()
 
-with st.expander(f"Adatok ({len(df)} egyedi sor, {df['label'].nunique()} betegség)"):
+with st.expander(f"Data ({len(df)} unique rows, {df['label'].nunique()} diseases)"):
     st.dataframe(df.head(20), use_container_width=True)
     st.bar_chart(df["label"].value_counts())
 
-if st.button("Modell tanítása", type="primary") or "trained" in st.session_state:
+if st.button("Train model", type="primary") or "trained" in st.session_state:
     st.session_state["trained"] = True
-    model, encoder, hist, test_acc = train_model(df, emb_dim, gru_units, epochs)
+    model, encoder, hist, test_loss, test_acc = train_model(df, emb_dim, gru_units, epochs)
 
-    st.metric("Teszt pontosság", f"{test_acc:.1%}")
-    st.line_chart(
-        pd.DataFrame(
-            {
-                "train acc": hist["accuracy"],
-                "val acc": hist["val_accuracy"],
-            }
+    c1, c2 = st.columns(2)
+    c1.metric("Test accuracy", f"{test_acc:.1%}")
+    c2.metric("Test loss", f"{test_loss:.4f}")
+
+    st.subheader("Training curves")
+    curve_acc, curve_loss = st.columns(2)
+    with curve_acc:
+        st.caption("Accuracy")
+        st.line_chart(
+            pd.DataFrame(
+                {"train": hist["accuracy"], "validation": hist["val_accuracy"]}
+            )
         )
+    with curve_loss:
+        st.caption("Loss")
+        st.line_chart(
+            pd.DataFrame({"train": hist["loss"], "validation": hist["val_loss"]})
+        )
+
+    last = len(hist["loss"]) - 1
+    st.write(
+        f"Epochs run: **{last + 1}** · "
+        f"last-epoch train accuracy **{hist['accuracy'][last]:.1%}**, loss **{hist['loss'][last]:.4f}** · "
+        f"last-epoch validation accuracy **{hist['val_accuracy'][last]:.1%}**, loss **{hist['val_loss'][last]:.4f}**"
     )
 
-    st.subheader("Próbáld ki")
+    st.subheader("Try it out")
     text = st.text_area(
-        "Írd le a tüneteket angolul:",
+        "Describe the symptoms:",
         "I have a red, itchy rash with dry scaly patches on my elbows and knees.",
     )
-    if st.button("Előrejelzés") and text.strip():
+    if st.button("Predict") and text.strip():
         probs = model.predict(tf.constant([[text]]), verbose=0)[0]
         top = np.argsort(probs)[::-1][:3]
         for i in top:
             st.write(f"**{encoder.classes_[i]}** – {probs[i]:.1%}")
             st.progress(float(probs[i]))
 else:
-    st.info("Állítsd be a paramétereket, majd kattints a **Modell tanítása** gombra.")
+    st.info("Set the parameters, then click **Train model**.")
