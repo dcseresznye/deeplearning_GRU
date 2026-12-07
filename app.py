@@ -6,8 +6,6 @@ from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
 from tensorflow.keras import layers
 
-
-
 st.set_page_config(page_title="Symptom2Disease – GRU", page_icon="🩺")
 
 MAX_TOKENS = 5000   # szótár mérete
@@ -41,7 +39,7 @@ def train_model(df: pd.DataFrame, emb_dim: int, gru_units: int, epochs: int):
     vectorizer = layers.TextVectorization(
         max_tokens=MAX_TOKENS, output_sequence_length=SEQ_LEN
     )
-    vectorizer.adapt(X_train.ravel())
+    vectorizer.adapt(tf.data.Dataset.from_tensor_slices(X_train.ravel()).batch(64))
 
     # Embedding -> GRU -> Dense
     inputs = layers.Input(shape=(1,), dtype=tf.string)
@@ -58,12 +56,21 @@ def train_model(df: pd.DataFrame, emb_dim: int, gru_units: int, epochs: int):
         metrics=["accuracy"],
     )
 
+    # külön validációs halmaz + tf.data: így a sztringek biztosan jól jutnak a modellhez
+    X_tr, X_val, y_tr, y_val = train_test_split(
+        X_train, y_train, test_size=0.15, stratify=y_train, random_state=42
+    )
+
+    def make_ds(X_, y_, shuffle=False):
+        ds = tf.data.Dataset.from_tensor_slices((tf.constant(X_), y_))
+        if shuffle:
+            ds = ds.shuffle(len(X_), seed=42)
+        return ds.batch(32)
+
     history = model.fit(
-        X_train,
-        y_train,
-        validation_split=0.15,
+        make_ds(X_tr, y_tr, shuffle=True),
+        validation_data=make_ds(X_val, y_val),
         epochs=epochs,
-        batch_size=32,
         callbacks=[
             tf.keras.callbacks.EarlyStopping(
                 monitor="val_loss", patience=8, restore_best_weights=True
@@ -72,7 +79,7 @@ def train_model(df: pd.DataFrame, emb_dim: int, gru_units: int, epochs: int):
         verbose=0,
     )
 
-    test_loss, test_acc = model.evaluate(X_test, y_test, verbose=0)
+    test_loss, test_acc = model.evaluate(make_ds(X_test, y_test), verbose=0)
     return model, encoder, history.history, test_acc
 
 
@@ -119,7 +126,7 @@ if st.button("Modell tanítása", type="primary") or "trained" in st.session_sta
         "I have a red, itchy rash with dry scaly patches on my elbows and knees.",
     )
     if st.button("Előrejelzés") and text.strip():
-        probs = model.predict(np.array([[text]]), verbose=0)[0]
+        probs = model.predict(tf.constant([[text]]), verbose=0)[0]
         top = np.argsort(probs)[::-1][:3]
         for i in top:
             st.write(f"**{encoder.classes_[i]}** – {probs[i]:.1%}")
