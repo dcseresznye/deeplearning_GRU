@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import tensorflow as tf
+from sklearn.metrics import classification_report, f1_score
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
 from tensorflow.keras import layers
@@ -80,7 +81,18 @@ def train_model(df: pd.DataFrame, emb_dim: int, gru_units: int, epochs: int):
     )
 
     test_loss, test_acc = model.evaluate(make_ds(X_test, y_test), verbose=0)
-    return model, encoder, history.history, test_loss, test_acc
+
+    # F1 a teszthalmazon
+    y_pred = np.argmax(model.predict(make_ds(X_test, y_test), verbose=0), axis=1)
+    macro_f1 = f1_score(y_test, y_pred, average="macro")
+    weighted_f1 = f1_score(y_test, y_pred, average="weighted")
+    report = classification_report(
+        y_test, y_pred, target_names=encoder.classes_,
+        output_dict=True, zero_division=0,
+    )
+
+    return (model, encoder, history.history, test_loss, test_acc,
+            macro_f1, weighted_f1, report)
 
 
 # ----------------------------------------------------------------- UI
@@ -108,11 +120,18 @@ with st.expander(f"Data ({len(df)} unique rows, {df['label'].nunique()} diseases
 
 if st.button("Train model", type="primary") or "trained" in st.session_state:
     st.session_state["trained"] = True
-    model, encoder, hist, test_loss, test_acc = train_model(df, emb_dim, gru_units, epochs)
+    (model, encoder, hist, test_loss, test_acc,
+     macro_f1, weighted_f1, report) = train_model(df, emb_dim, gru_units, epochs)
 
-    c1, c2 = st.columns(2)
+    c1, c2, c3, c4 = st.columns(4)
     c1.metric("Test accuracy", f"{test_acc:.1%}")
-    c2.metric("Test loss", f"{test_loss:.4f}")
+    c2.metric("Macro F1", f"{macro_f1:.1%}")
+    c3.metric("Weighted F1", f"{weighted_f1:.1%}")
+    c4.metric("Test loss", f"{test_loss:.4f}")
+
+    with st.expander("Per-class results (precision / recall / F1)"):
+        report_df = pd.DataFrame(report).T.round(3)
+        st.dataframe(report_df, use_container_width=True)
 
     st.subheader("Training curves")
     curve_acc, curve_loss = st.columns(2)
